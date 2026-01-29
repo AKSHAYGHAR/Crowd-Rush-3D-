@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Crowd Rush 3D</title>
+  <style>
+    body {
+      margin: 0;
+      overflow: hidden;
+      background: #87ceeb;
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      user-select: none;
+    }
+
+    #canvas-container {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+    }
+
+    #ui {
+      position: absolute;
+      top: 20px;
+      left: 0;
+      width: 100%;
+      pointer-events: none;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    #crowd-counter {
+      background: rgba(0, 0, 0, 0.5);
+      color: white;
+      padding: 10px 20px;
+      border-radius: 20px;
+      font-size: 24px;
+      font-weight: bold;
+      backdrop-filter: blur(5px);
+      transition: transform 0.1s;
+    }
+
+    .game-overlay {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      background: rgba(0, 0, 0, 0.7);
+      color: white;
+      z-index: 100;
+      display: none;
+    }
+
+    .btn {
+      padding: 15px 40px;
+      font-size: 20px;
+      background: #0077ff;
+      color: white;
+      border: none;
+      border-radius: 30px;
+      cursor: pointer;
+      margin-top: 20px;
+      pointer-events: auto;
+    }
+
+    .btn:hover {
+      background: #005fcc;
+    }
+
+    h1 {
+      font-size: 48px;
+      margin-bottom: 10px;
+    }
+  </style>
+</head>
+
+<body>
+  <div id="canvas-container"></div>
+  <div id="ui">
+    <div id="crowd-counter">1</div>
+  </div>
+
+  <!-- Start/Game Over Screens -->
+  <div id="start-screen" class="game-overlay" style="display: flex;">
+    <h1>Crowd Rush 3D</h1>
+    <button class="btn" onclick="startGame()">Start Game</button>
+  </div>
+
+  <div id="game-over-screen" class="game-overlay">
+    <h1 id="result-text">Game Over!</h1>
+    <button class="btn" onclick="location.reload()">Try Again</button>
+  </div>
+
+  <!-- Three.js from CDN -->
+  <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js"
+            }
+        }
+    </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+
+    // --- STICKMAN CLASS ---
+    class Stickman {
+      constructor(scene, color = 0x0077ff) {
+        this.mesh = new THREE.Group();
+        const bodyGeo = new THREE.CapsuleGeometry(0.2, 0.4, 4, 8);
+        const bodyMat = new THREE.MeshStandardMaterial({ color });
+        const body = new THREE.Mesh(bodyGeo, bodyMat);
+        body.position.y = 0.5;
+        body.castShadow = true;
+        this.mesh.add(body);
+
+        const headGeo = new THREE.SphereGeometry(0.15, 8, 8);
+        const head = new THREE.Mesh(headGeo, bodyMat);
+        head.position.y = 0.9;
+        head.castShadow = true;
+        this.mesh.add(head);
+
+        scene.add(this.mesh);
+      }
+
+      update(targetPos) {
+        this.mesh.position.lerp(targetPos, 0.15);
+        const bounce = Math.sin(Date.now() * 0.015 + (this.mesh.id * 0.1)) * 0.08;
+        this.mesh.position.y = Math.max(0, bounce);
+      }
+
+      destroy(scene) {
+        scene.remove(this.mesh);
+        this.mesh.traverse(obj => {
+          if (obj.geometry) obj.geometry.dispose();
+          if (obj.material) obj.material.dispose();
+        });
+      }
+    }
+
+    // --- GATE CLASS ---
+    class Gate {
+      constructor(scene, z, x, type, value) {
+        this.type = type;
+        this.value = value;
+        this.triggered = false;
+        this.mesh = new THREE.Group();
+
+        const isPositive = type === 'add' || type === 'multiply';
+        const color = isPositive ? 0x00aaff : 0xff3300;
+
+        const frameGeo = new THREE.BoxGeometry(3, 3, 0.2);
+        const frameMat = new THREE.MeshStandardMaterial({ color, transparent: true, opacity: 0.5 });
+        const frame = new THREE.Mesh(frameGeo, frameMat);
+        this.mesh.add(frame);
+
+        // Text
+        const canvas = document.createElement('canvas');
+        canvas.width = 256; canvas.height = 128;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = 'white';
+        ctx.font = 'bold 80px Arial';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const sign = type === 'add' ? '+' : type === 'multiply' ? 'x' : '-';
+        ctx.fillText(`${sign}${value}`, 128, 64);
+
+        const texture = new THREE.CanvasTexture(canvas);
+        const textMat = new THREE.MeshBasicMaterial({ map: texture, transparent: true });
+        const textPlane = new THREE.Mesh(new THREE.PlaneGeometry(2.5, 1.25), textMat);
+        textPlane.position.z = 0.11;
+        this.mesh.add(textPlane);
+
+        this.mesh.position.set(x, 1.5, z);
+        scene.add(this.mesh);
+      }
+
+      checkCollision(pos) {
+        if (this.triggered) return false;
+        if (Math.abs(this.mesh.position.z - pos.z) < 0.8 && Math.abs(this.mesh.position.x - pos.x) < 2) {
+          this.triggered = true;
+          this.mesh.visible = false;
+          return true;
+        }
+        return false;
+      }
+    }
+
+    // --- ENEMY CLASS ---
+    class Enemy {
+      constructor(scene, z, x, count) {
+        this.count = count;
+        this.triggered = false;
+        this.scene = scene;
+        this.mesh = new THREE.Group();
+
+        const size = Math.sqrt(count) * 0.2 + 0.5;
+        const bodyGeo = new THREE.CapsuleGeometry(size * 0.3, size, 4, 8);
+        const bodyMat = new THREE.MeshStandardMaterial({ color: 0xff3344 });
+        const body = new THREE.Mesh(bodyGeo, bodyMat);
+        body.position.y = size / 2;
+        this.mesh.add(body);
+
+        this.mesh.position.set(x, 0, z);
+        scene.add(this.mesh);
+      }
+
+      checkCollision(pos) {
+        if (this.triggered) return null;
+        if (pos.distanceTo(this.mesh.position) < 2.5) {
+          this.triggered = true;
+          this.mesh.visible = false;
+          return this.count;
+        }
+        return null;
+      }
+    }
+
+    // --- MAIN GAME LOGIC ---
+    class Game {
+      constructor() {
+        this.scene = new THREE.Scene();
+        this.scene.background = new THREE.Color(0x87ceeb);
+        this.scene.fog = new THREE.Fog(0x87ceeb, 30, 100);
+
+        this.camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+        this.camera.position.set(0, 12, 18);
+
+        this.renderer = new THREE.WebGLRenderer({ antialias: true });
+        this.renderer.setSize(window.innerWidth, window.innerHeight);
+        this.renderer.shadowMap.enabled = true;
+        document.getElementById('canvas-container').appendChild(this.renderer.domElement);
+
+        this.stickmen = [];
+        this.gates = [];
+        this.enemies = [];
+        this.playerPivot = new THREE.Vector3(0, 0, 0);
+        this.horizontalTarget = 0;
+        this.isMoving = false;
+        this.isGameOver = false;
+
+        this.initLights();
+        this.initTrack();
+        this.spawnLevel();
+        this.addStickmen(1);
+
+        window.addEventListener('resize', () => this.onResize());
+        this.initControls();
+        this.animate();
+      }
+
+      initLights() {
+        this.scene.add(new THREE.AmbientLight(0xffffff, 0.7));
+        const d = new THREE.DirectionalLight(0xffffff, 1);
+        d.position.set(10, 20, 10);
+        d.castShadow = true;
+        this.scene.add(d);
+      }
+
+      initTrack() {
+        const trackGeo = new THREE.BoxGeometry(10, 1, 1000);
+        const trackMat = new THREE.MeshStandardMaterial({ color: 0xf0f0f0 });
+        const track = new THREE.Mesh(trackGeo, trackMat);
+        track.position.y = -0.5;
+        track.receiveShadow = true;
+        this.scene.add(track);
+
+        // Finish line
+        const finish = new THREE.Mesh(new THREE.BoxGeometry(10, 0.2, 5), new THREE.MeshStandardMaterial({ color: 0xffff00 }));
+        finish.position.set(0, 0, -500);
+        this.scene.add(finish);
+      }
+
+      spawnLevel() {
+        for (let i = 1; i < 20; i++) {
+          const z = -i * 25;
+          if (i % 5 === 0) {
+            this.enemies.push(new Enemy(this.scene, z, 0, i * 2));
+          } else {
+            const val1 = Math.floor(Math.random() * 15) + 5;
+            const val2 = Math.floor(Math.random() * 2) + 2;
+            this.gates.push(new Gate(this.scene, z, -2.5, 'add', val1));
+            this.gates.push(new Gate(this.scene, z, 2.5, 'multiply', val2));
+          }
+        }
+      }
+
+      addStickmen(count) {
+        for (let i = 0; i < count; i++) {
+          if (this.stickmen.length < 500) { // Safety cap
+            this.stickmen.push(new Stickman(this.scene));
+          }
+        }
+        this.updateUI();
+      }
+
+      removeStickmen(count) {
+        const toRemove = Math.min(count, this.stickmen.length);
+        for (let i = 0; i < toRemove; i++) {
+          const s = this.stickmen.pop();
+          s.destroy(this.scene);
+        }
+        this.updateUI();
+      }
+
+      updateUI() {
+        const el = document.getElementById('crowd-counter');
+        el.innerText = this.stickmen.length;
+        el.style.transform = 'scale(1.2)';
+        setTimeout(() => el.style.transform = 'scale(1)', 100);
+      }
+
+      initControls() {
+        const updateX = (clientX) => {
+          const x = (clientX / window.innerWidth) * 2 - 1;
+          this.horizontalTarget = x * 4;
+        };
+        window.addEventListener('mousemove', e => updateX(e.clientX));
+        window.addEventListener('touchmove', e => updateX(e.touches[0].clientX));
+      }
+
+      onResize() {
+        this.camera.aspect = window.innerWidth / window.innerHeight;
+        this.camera.updateProjectionMatrix();
+        this.renderer.setSize(window.innerWidth, window.innerHeight);
+      }
+
+      animate() {
+        requestAnimationFrame(() => this.animate());
+        if (this.isGameOver || !this.isMoving) return;
+
+        // Move forward
+        this.playerPivot.z -= 0.15;
+        this.playerPivot.x = THREE.MathUtils.lerp(this.playerPivot.x, this.horizontalTarget, 0.1);
+
+        // Update Camera
+        this.camera.position.z = this.playerPivot.z + 20;
+        this.camera.position.x = this.playerPivot.x * 0.5;
+        this.camera.lookAt(this.playerPivot.x, 0, this.playerPivot.z - 5);
+
+        // Update Crowd
+        this.stickmen.forEach((s, i) => {
+          const angle = i * 0.5 * Math.PI * (3 - Math.sqrt(5));
+          const r = Math.sqrt(i) * 0.45;
+          const offset = new THREE.Vector3(Math.cos(angle) * r, 0, Math.sin(angle) * r);
+          s.update(this.playerPivot.clone().add(offset));
+        });
+
+        // Collisions
+        this.gates.forEach(g => {
+          if (g.checkCollision(this.playerPivot)) {
+            if (g.type === 'add') this.addStickmen(g.value);
+            if (g.type === 'multiply') this.addStickmen(this.stickmen.length * (g.value - 1));
+          }
+        });
+
+        this.enemies.forEach(e => {
+          const count = e.checkCollision(this.playerPivot);
+          if (count !== null) this.removeStickmen(count);
+        });
+
+        if (this.stickmen.length <= 0) this.endGame(false);
+        if (this.playerPivot.z < -500) this.endGame(true);
+
+        this.renderer.render(this.scene, this.camera);
+      }
+
+      endGame(win) {
+        this.isGameOver = true;
+        const overlay = document.getElementById('game-over-screen');
+        overlay.style.display = 'flex';
+        document.getElementById('result-text').innerText = win ? 'Victory!' : 'Game Over!';
+      }
+    }
+
+    window.game = new Game();
+    window.startGame = () => {
+      document.getElementById('start-screen').style.display = 'none';
+      window.game.isMoving = true;
+    };
+  </script>
+</body>
+
+</html>
